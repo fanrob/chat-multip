@@ -69,6 +69,9 @@ class SettingsStorage:
         "smtp_server": SMTP_SERVER,
         "smtp_port": str(SMTP_PORT),
         "check_interval": str(CHECK_INTERVAL),
+        # Токен API интеграции (вайбер-бот и им подобные, заголовок
+        # X-Integration-Token). Пустой — доступ в локальной сети открыт.
+        "integration_token": "",
     }
 
     def __init__(self, db_path: str = FULL_DB):

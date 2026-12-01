@@ -25,8 +25,8 @@ import asyncio
 import json
 import logging
 import sqlite3
-from datetime import datetime
-from typing import Any, Awaitable, Callable, Dict, Optional
+from datetime import datetime, timedelta
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from api import events
 from api.db import reading, transaction
@@ -67,7 +67,16 @@ Deliverer = Callable[["OutboxItem", Optional[Dict[str, Any]]], Awaitable[None]]
 class OutboxItem:
     """Строка очереди, разобранная в поля."""
 
-    __slots__ = ("id", "ticket_id", "message_id", "channel", "payload", "attempts")
+    __slots__ = (
+        "id",
+        "ticket_id",
+        "message_id",
+        "channel",
+        "payload",
+        "attempts",
+        "status",
+        "created_at",
+    )
 
     def __init__(self, row: sqlite3.Row) -> None:
         self.id = row["id"]
@@ -76,6 +85,10 @@ class OutboxItem:
         self.channel = row["channel"]
         self.payload: Dict[str, Any] = json.loads(row["payload"])
         self.attempts = row["attempts"]
+        #: Нужно API интеграции: идемпотентность подтверждений и время ответа
+        #: мастера для текста «Ответ от {ФИО}, {время}».
+        self.status = row["status"]
+        self.created_at = row["created_at"]
 
 
 def recover_stale(channel: str) -> int:
@@ -141,6 +154,98 @@ def claim_next(channel: str) -> Optional[OutboxItem]:
         _notify(connection, item.ticket_id, item.message_id, DELIVERY_SENDING, None)
 
     return item
+
+
+#: Сколько секунд строка может провести в `sending` у внешнего приложения,
+#: прежде чем вернётся в очередь. Аренда нужна только API интеграции: внешнее
+#: приложение живёт в другом процессе и не вызывает recover_stale() при
+#: старте, поэтому упавшее между захватом и подтверждением иначе оставило бы
+#: ответ мастера в `sending` навсегда.
+LEASE_SECONDS = 120
+
+
+def _release_expired(channel: str, cutoff: str) -> None:
+    """Возвращает в очередь зависшие `sending` этого канала с истёкшей арендой.
+
+    Строка без попыток — просто снова `pending` (её заберёт следующий запрос).
+    Строка, исчерпавшая попытки, — `failed`: иначе очередь висла бы на ней
+    вечно, а мастер ждал бы ответа, которого не будет.
+    """
+    with reading() as connection:
+        stale = connection.execute(
+            """
+            SELECT * FROM api_outbox
+            WHERE channel = ? AND status = 'sending'
+              AND (claimed_at IS NULL OR claimed_at < ?)
+            """,
+            (channel, cutoff),
+        ).fetchall()
+
+    for row in stale:
+        item = OutboxItem(row)
+        if item.attempts >= MAX_ATTEMPTS:
+            mark_failed(
+                item,
+                "Внешнее приложение не подтвердило отправку",
+                permanent=True,
+            )
+            continue
+        with transaction() as connection:
+            connection.execute(
+                "UPDATE api_outbox SET status = 'pending', claimed_at = NULL "
+                "WHERE id = ? AND status = 'sending'",
+                (item.id,),
+            )
+
+
+def claim_next_leased(channel: str, lease_seconds: int = LEASE_SECONDS) -> Optional[OutboxItem]:
+    """Забирает самую старую строку канала, запоминая время захвата.
+
+    Работает как claim_next, плюс два отличия: устаревшие `sending` этого
+    канала возвращаются в очередь прямо перед выборкой (вместо recover_stale
+    при старте) и время захвата пишется в claimed_at. Статус `sending` и
+    событие message.updated — те же, что у обычного консьюмера, поэтому
+    мастер видит «отправляется» независимо от того, кто доставляет.
+    """
+    now = datetime.now()
+    _release_expired(channel, (now - timedelta(seconds=lease_seconds)).isoformat())
+
+    with transaction() as connection:
+        row = _pending_row(connection, channel)
+        if not row:
+            return None
+
+        cursor = connection.execute(
+            "UPDATE api_outbox SET status = 'sending', attempts = attempts + 1, claimed_at = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (now.isoformat(), row["id"]),
+        )
+        if cursor.rowcount != 1:
+            return None
+
+        fresh = connection.execute(
+            "SELECT * FROM api_outbox WHERE id = ?", (row["id"],)
+        ).fetchone()
+        item = OutboxItem(fresh)
+        connection.execute(
+            "UPDATE messages SET delivery = ? WHERE id = ?",
+            (DELIVERY_SENDING, item.message_id),
+        )
+        _notify(connection, item.ticket_id, item.message_id, DELIVERY_SENDING, None)
+
+    return item
+
+
+def get_item(outbox_id: int, channel: Optional[str] = None) -> Optional[OutboxItem]:
+    """Строка очереди по id (и, если задан, каналу) — для подтверждения."""
+    sql = "SELECT * FROM api_outbox WHERE id = ?"
+    params: List[Any] = [outbox_id]
+    if channel:
+        sql += " AND channel = ?"
+        params.append(channel)
+    with reading() as connection:
+        row = connection.execute(sql, params).fetchone()
+    return OutboxItem(row) if row else None
 
 
 def peek_next(channel: str) -> Optional[OutboxItem]:

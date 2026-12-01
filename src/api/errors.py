@@ -193,6 +193,25 @@ def server_error(message: str = "Внутренняя ошибка сервер�
     return ApiError(status.HTTP_500_INTERNAL_SERVER_ERROR, "server_error", message)
 
 
+def invalid_token() -> ApiError:
+    """Невалидный X-Integration-Token у внешнего приложения."""
+    return ApiError(
+        status.HTTP_401_UNAUTHORIZED,
+        "invalid_token",
+        "Невалидный или отсутствующий X-Integration-Token",
+    )
+
+
+def outbox_not_found(outbox_id: Any) -> ApiError:
+    """Строки очереди нет либо она другого канала."""
+    return ApiError(
+        status.HTTP_404_NOT_FOUND,
+        "outbox_not_found",
+        "Сообщение не найдено в очереди этого канала",
+        {"outbox_id": outbox_id},
+    )
+
+
 # ==================== Обработчики ====================
 
 

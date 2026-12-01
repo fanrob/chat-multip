@@ -38,6 +38,14 @@ ACTIVE_STATUSES = (STATUS_NEW, STATUS_IN_PROGRESS)
 #: FIFO-очередью ответов мастера и не подпадать под её паузу между сообщениями.
 NOTIFY_CHANNEL_SUFFIX = "_notify"
 
+#: Каналы, в которые доставляются системные уведомления клиенту. У каждого из
+#: них есть свой консьюмер (telegram-бот, mail_bot), и клиент их ждёт.
+#: Остальные каналы (viber и любые внешние через API интеграции) обслуживаются
+#: приложением на той стороне, которому по договорённости нужны только
+#: сообщения «мастер ↔ клиент»: уведомления о принятии, закрытии и прочие
+#: сервисные туда не ставим в очередь вообще.
+NOTIFIABLE_CHANNELS = ("telegram", "email")
+
 
 def _now() -> str:
     return datetime.now().isoformat()
@@ -661,16 +669,18 @@ def get_source_message(client_msg_id: str) -> Optional[Dict[str, Any]]:
 
 
 def ticket_channel(connection: sqlite3.Connection, ticket_id: str) -> str:
-    """Канал доставки ответа клиенту: почта для email-заявок, иначе Telegram.
+    """Канал доставки ответа клиенту — по источнику заявки.
 
-    Заявка пришла по почте — и ответ должен уйти по почте, тем же процессом
-    mail_bot. Канал хранится в очереди, поэтому каждый консьюмер забирает
-    только свои строки и не трогает чужие.
+    `tickets.source` и есть канал: почта для email-заявок (`mail_bot`),
+    вайбер для заявок, созданных API интеграции, телеграм для остальных.
+    Канал хранится в очереди, поэтому каждый консьюмер забирает только свои
+    строки и не трогает чужие.
     """
     row = connection.execute(
         "SELECT source FROM tickets WHERE id = ?", (ticket_id,)
     ).fetchone()
-    return "email" if row and row["source"] == "email" else "telegram"
+    source = (row["source"] if row else None) or "telegram"
+    return source
 
 
 def create_message(
@@ -897,7 +907,12 @@ def notify_client(
     постановка уведомления коммитятся вместе, фантомного уведомления без
     статуса не будет.
     """
-    channel = ticket_channel(connection, ticket_id) + NOTIFY_CHANNEL_SUFFIX
+    channel = ticket_channel(connection, ticket_id)
+    if channel not in NOTIFIABLE_CHANNELS:
+        # Внешнее приложение (вайбер-бот) получает только переписку:
+        # сервисные сообщения ему не нужны, а консьюмера у канала нет.
+        logger.debug("Уведомление для %s пропущено: канал %s не уведомляется", ticket_id, channel)
+        return
     connection.execute(
         """
         INSERT INTO api_outbox (ticket_id, message_id, channel, payload, status, created_at)
@@ -905,7 +920,7 @@ def notify_client(
         """,
         (
             ticket_id,
-            channel,
+            channel + NOTIFY_CHANNEL_SUFFIX,
             json.dumps(
                 {"ticket_id": ticket_id, "text": text, "system": True},
                 ensure_ascii=False,
@@ -944,6 +959,230 @@ def new_ticket_created(ticket_id: str) -> int:
                 ticket_id,
             )
         return len(masters)
+
+
+# ==================== Внешние приложения (API интеграции) ====================
+
+
+def new_external_ticket_id() -> str:
+    """id заявки, созданной внешним приложением.
+
+    Формат `t_` + 12 hex — как в контракте API (раздел 8 SERVER.md). Он не
+    пересекается с 5-значными id, которые генерируют телеграм- и почтовый
+    боты, поэтому в одном поле id они уживаются без проверок на формат.
+    """
+    return "t_" + uuid.uuid4().hex[:12]
+
+
+def _subject_from(text: str) -> str:
+    """Тема заявки: первая непустая строка первого сообщения клиента."""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped[:100]
+    return ""
+
+
+def external_ticket(connection: sqlite3.Connection, ticket_id: str) -> Dict[str, Any]:
+    """Карточка заявки в том виде, в каком её понимает внешнее приложение.
+
+    Внешнему приложению нужен адресат, а не права доступа мастеров: поле
+    `peer` — идентификатор собеседника в его мессенджере (viber_id и т.п.),
+    по нему бот и отправит ответ клиенту, не разбираясь в заявках.
+    """
+    row = connection.execute(_ticket_row_sql("", ticket_id), (ticket_id,)).fetchone()
+    if not row:
+        raise errors.ticket_not_found(ticket_id)
+    return {
+        "id": row["id"],
+        "status": row["status"],
+        "channel": row["source"] or "telegram",
+        "peer": row["client_id"],
+        "client_name": row["client_name"] or "",
+        "subject": row["subject"] or "",
+        "text": row["text"] or "",
+        "workshop_id": workshop_id_to_api(row["workshop_id"]),
+        "workshop_name": row["workshop_name"],
+        "owner_master_id": row["owner_master_uid"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"] or row["created_at"],
+        "closed_at": row["closed_at"],
+    }
+
+
+def _find_open_external_ticket(
+    connection: sqlite3.Connection, channel: str, peer: str
+) -> Optional[sqlite3.Row]:
+    """Открытая заявка этого собеседника — как get_open_ticket у ботов.
+
+    Порядок по rowid, а не только по created_at: у записей с одинаковой
+    секундой создания иначе выбор был бы недетерминированным.
+    """
+    return connection.execute(
+        """
+        SELECT * FROM tickets
+        WHERE source = ? AND client_id = ? AND status != 'closed'
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+        """,
+        (channel, peer),
+    ).fetchone()
+
+
+def _insert_external_ticket(
+    connection: sqlite3.Connection,
+    channel: str,
+    peer: str,
+    *,
+    client_name: str = "",
+    subject: str = "",
+    text: str = "",
+) -> str:
+    """Создаёт заявку внешнего канала и рассылает событие ticket.created."""
+    now = _now()
+    ticket_id = new_external_ticket_id()
+    name = (client_name or "").strip() or peer
+    connection.execute(
+        """
+        INSERT INTO tickets
+            (id, source, client_id, client_name, text, status, created_at,
+             subject, workshop_id, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'new', ?, ?, NULL, ?)
+        """,
+        (
+            ticket_id,
+            channel,
+            peer,
+            name,
+            text or "",
+            now,
+            (subject or "").strip() or _subject_from(text),
+            now,
+        ),
+    )
+    # Пока все заявки уходят во все цеха: workshop_id = NULL, лента отдаёт
+    # её всем активным мастерам (is_visible / ticket_audience), цеха-фильтра
+    # при показе нет.
+    events.emit(
+        connection,
+        ticket_audience(connection, ticket_id),
+        events.TICKET_CREATED,
+        {"ticket_id": ticket_id},
+        ticket_id,
+    )
+    return ticket_id
+
+
+def _ensure_external_ticket(
+    connection: sqlite3.Connection,
+    channel: str,
+    peer: str,
+    *,
+    client_name: str = "",
+    subject: str = "",
+    text: str = "",
+) -> tuple[str, bool]:
+    """Открытая заявка собеседника либо новая. Возвращает (ticket_id, created)."""
+    row = _find_open_external_ticket(connection, channel, peer)
+    if row is not None:
+        # Имя клиента могло прийти позже (первое сообщение шло без него).
+        if client_name and row["client_name"] in ("", peer):
+            connection.execute(
+                "UPDATE tickets SET client_name = ? WHERE id = ?",
+                (client_name.strip(), row["id"]),
+            )
+        return row["id"], False
+    return (
+        _insert_external_ticket(
+            connection, channel, peer, client_name=client_name, subject=subject, text=text
+        ),
+        True,
+    )
+
+
+def create_external_ticket(
+    channel: str,
+    peer: str,
+    *,
+    client_name: str = "",
+    subject: str = "",
+    text: str = "",
+) -> Dict[str, Any]:
+    """Заявка по запросу внешнего приложения (явное создание).
+
+    Идемпотентно относительно собеседника: если у него уже есть открытая
+    заявка, возвращается она — иначе повтор запроса (ретрай при потере
+    ответа) плодил бы дубли. Новая заявка заводится, когда открытой нет:
+    закрытая заявка новой не мешает.
+    """
+    with transaction() as connection:
+        ticket_id, created = _ensure_external_ticket(
+            connection, channel, peer, client_name=client_name, subject=subject, text=text
+        )
+        return {"created": created, "ticket": external_ticket(connection, ticket_id)}
+
+
+def receive_external_message(
+    channel: str,
+    peer: str,
+    text: str,
+    sender_name: str = "",
+    *,
+    msg_id: Optional[str] = None,
+    subject: str = "",
+    client_name: str = "",
+) -> Dict[str, Any]:
+    """Сообщение из внешнего мессенджера: заявка заводится автоматически.
+
+    Путь для вайбер-бота и ему подобных: бот пересылает реплику клиента и не
+    знает ничего про заявки. Если открытой заявки у собеседника нет — она
+    создаётся здесь же, в одной транзакции с первым сообщением.
+
+    Идемпотентно по (channel, peer, msg_id): повторная доставка того же
+    сообщения (ретрай бота, перезапуск) не создаёт ни дубля заявки, ни дубля
+    в истории. `created` — была ли создана заявка именно этим вызовом.
+    """
+    client_msg_id = f"{channel}:{peer}:{msg_id}" if msg_id else None
+
+    if client_msg_id:
+        existing = get_source_message(client_msg_id)
+        if existing is not None:
+            with reading() as connection:
+                ticket = external_ticket(connection, existing["ticket_id"])
+            return {
+                "created": False,
+                "duplicate": True,
+                "ticket": ticket,
+                "message": existing,
+            }
+
+    name = (client_name or "").strip() or (sender_name or "").strip()
+
+    with transaction() as connection:
+        ticket_id, created = _ensure_external_ticket(
+            connection, channel, peer, client_name=name, subject=subject, text=text
+        )
+        message = append_incoming_message(
+            ticket_id,
+            text,
+            sender_name or name or peer,
+            channel=channel,
+            client_msg_id=client_msg_id,
+            connection=connection,
+        )
+        if message is None:
+            # Заявка только что создана или открыта, поэтому до сюда доходим
+            # лишь при гонке с закрытием — сообщение клиента не теряем молча.
+            logger.warning(
+                "Сообщение из %s для %s не записано: заявка %s закрыта",
+                channel, peer, ticket_id,
+            )
+
+        return {
+            "created": created,
+            "duplicate": False,
+            "ticket": external_ticket(connection, ticket_id),
+            "message": message,
+        }
 
 
 # ==================== Прочтение ====================

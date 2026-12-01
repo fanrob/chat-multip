@@ -7,6 +7,7 @@
 они попадают в URL и в локальный кэш клиента.
 """
 
+import re
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -317,3 +318,139 @@ class AttachmentResponse(ApiModel):
 class OkResponse(ApiModel):
     ok: bool = True
     ticket: Optional[Ticket] = None
+
+
+# ==================== Интеграция (внешние приложения) ====================
+
+
+class IntegrationMessageCreate(ApiModel):
+    """POST /v1/integration/messages — реплика клиента из внешнего мессенджера.
+
+    Заявка при необходимости создаётся автоматически, внешнему приложению
+    знать про неё не нужно.
+    """
+
+    peer: str = Field(
+        min_length=1,
+        max_length=200,
+        description="Адресат во внешнем мессенджере (viber_id и т.п.)",
+    )
+    text: str = Field(default="", max_length=4000)
+    channel: str = Field(default="viber", max_length=32, description="Имя канала доставки")
+    sender_name: str = Field(default="", max_length=200, description="Кто написал")
+    client_name: str = Field(default="", max_length=200, description="Отображаемое имя клиента")
+    subject: str = Field(default="", max_length=100, description="Тема новой заявки")
+    msg_id: Optional[str] = Field(
+        default=None,
+        max_length=200,
+        description="Ключ идемпотентности от внешнего приложения",
+    )
+
+    @field_validator("peer", "channel")
+    @classmethod
+    def strip_required(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Не может быть пустым")
+        return cleaned
+
+    @field_validator("channel")
+    @classmethod
+    def channel_slug(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z][a-z0-9_\-]{0,31}", value):
+            raise ValueError("Канал — строчные латинские буквы, цифры, '-' и '_'")
+        return value
+
+
+class IntegrationTicketCreate(ApiModel):
+    """POST /v1/integration/tickets — явное создание заявки."""
+
+    peer: str = Field(min_length=1, max_length=200)
+    channel: str = Field(default="viber", max_length=32)
+    client_name: str = Field(default="", max_length=200)
+    subject: str = Field(default="", max_length=100)
+    text: str = Field(default="", max_length=4000)
+
+    @field_validator("peer", "channel")
+    @classmethod
+    def strip_required(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Не может быть пустым")
+        return cleaned
+
+    @field_validator("channel")
+    @classmethod
+    def channel_slug(cls, value: str) -> str:
+        if not re.fullmatch(r"[a-z][a-z0-9_\-]{0,31}", value):
+            raise ValueError("Канал — строчные латинские буквы, цифры, '-' и '_'")
+        return value
+
+
+class IntegrationTicket(ApiModel):
+    """Заявка с точки зрения внешнего приложения: адресат, а не права мастеров."""
+
+    id: str
+    status: str
+    channel: str
+    peer: str
+    client_name: str = ""
+    subject: str = ""
+    text: str = ""
+    workshop_id: Optional[str] = None
+    workshop_name: Optional[str] = None
+    owner_master_id: Optional[str] = None
+    created_at: str
+    updated_at: Optional[str] = None
+    closed_at: Optional[str] = None
+
+
+class IntegrationMessageResponse(ApiModel):
+    created: bool = Field(description="Была ли создана заявка этим запросом")
+    duplicate: bool = Field(default=False, description="Повтор уже обработанного сообщения")
+    ticket: IntegrationTicket
+    message: Optional[Message] = None
+
+
+class IntegrationTicketResponse(ApiModel):
+    created: bool
+    ticket: IntegrationTicket
+
+
+class OutgoingAttachment(ApiModel):
+    attachment_id: str
+    filename: str = ""
+    mime_type: str = ""
+    size: int = 0
+
+
+class OutgoingMessage(ApiModel):
+    """Ответ мастера, ждущий отправки клиенту во внешнем мессенджере."""
+
+    outbox_id: int
+    message_id: str
+    ticket_id: str
+    channel: str
+    peer: str
+    client_name: str = ""
+    sender_name: str = Field(default="", description="ФИО мастера")
+    text: str = Field(description="Текст ответа без оформления")
+    display_text: str = Field(
+        default="",
+        description="Готовый для клиента текст: «Ответ от {ФИО}, {время}: ...»",
+    )
+    created_at: str
+    attachments: List[OutgoingAttachment] = Field(default_factory=list)
+
+
+class OutgoingMessagesResponse(ApiModel):
+    messages: List[OutgoingMessage] = Field(default_factory=list)
+
+
+class OutboxAckResponse(ApiModel):
+    ok: bool = True
+    delivery: str = "sent"
+
+
+class OutboxFailRequest(ApiModel):
+    error: Optional[str] = Field(default=None, max_length=500)

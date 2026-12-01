@@ -352,6 +352,21 @@ def _slim_operator_messages_v16() -> List[str]:
     ]
 
 
+def _outbox_claimed_at_v17() -> List[str]:
+    """Пометка «когда строку забрали» для очереди доставки.
+
+    Нужна API интеграции (вайбер-бот и другие внешние приложения): они живут
+    в другом процессе и не вызывают recover_stale() при старте. Без времени
+    захвата упавшее приложение навсегда оставило бы строку в `sending`, и
+    ответ мастера до клиента не дошёл бы никогда. Аренда возвращает такую
+    строку в `pending` через lease-секунд.
+
+    Действующим консьюмерам (telegram, email) колонка не мешает: они её не
+    заполняют и по-прежнему восстанавливают свои `sending` при старте бота.
+    """
+    return ["ALTER TABLE api_outbox ADD COLUMN claimed_at TEXT"]
+
+
 MIGRATIONS: List[Migration] = [
     (1, "api_masters", _masters_v1),
     (2, "ticket_members", _ticket_members_v1),
@@ -365,6 +380,7 @@ MIGRATIONS: List[Migration] = [
     (14, "drop_legacy", _drop_legacy_v14),
     (15, "status_vocabulary", _status_vocabulary_v15),
     (16, "slim_operator_messages", _slim_operator_messages_v16),
+    (17, "outbox_claimed_at", _outbox_claimed_at_v17),
 ]
 
 #: Версия схемы = номер последней миграции. Считается из списка, чтобы

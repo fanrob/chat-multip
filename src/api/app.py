@@ -32,6 +32,7 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
 from api import errors, schema  # noqa: E402
 from api.db import db_path, ensure_wal  # noqa: E402
+from api.integration import router as integration_router  # noqa: E402
 from api.routes import router  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,10 @@ HTTP-доступ к заявкам для приложения мастера.
 Идентификация — заголовок `X-Instance-Id` с UUID, который приложение
 генерирует при первом запуске. Обмен курсором: `GET /v1/sync?cursor=N`
 возвращает события с seq больше N.
+
+Для внешних приложений (вайбер-бот и им подобные) — префикс
+`/v1/integration` с заголовком `X-Integration-Token`: приём реплик клиентов,
+явное создание заявок и long-poll забора ответов мастеров.
 """
 
 
@@ -117,6 +122,7 @@ def create_app() -> FastAPI:
 
     errors.install(app)
     app.include_router(router, prefix="/v1")
+    app.include_router(integration_router, prefix="/v1/integration")
 
     @app.get("/", include_in_schema=False)
     def root() -> dict:
@@ -138,7 +144,6 @@ def main() -> None:
 
     Один worker намеренно: SQLite плохо переносит несколько писателей, а
     при нашей нагрузке (десятки запросов в минуту) один процесс с запасом.
-    Горизонтальное масштабирование — отдельная задача, требующая Postgres.
     """
     import uvicorn
 
@@ -149,8 +154,6 @@ def main() -> None:
         port=_port(),
         workers=1,
         log_level=os.environ.get("CHAT_MULTI_LOG_LEVEL", "info").lower(),
-        # В контейнере за uvicorn стоит nginx/traefik или проброс порта,
-        # поэтому доверяем заголовкам о схеме для корректных ссылок в openapi.
         proxy_headers=True,
         forwarded_allow_ips="*",
     )
