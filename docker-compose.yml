@@ -35,7 +35,7 @@ services:
     command: ["python", "/app/src/api/app.py"]
     # Публикуем наружу: клиент ходит сюда, а не в контейнер бота.
     ports:
-      - "21000:21000"
+      - "21024:21024"
     volumes:
       # Общая папка данных: тот же том монтируется у всех трёх сервисов.
       - ./data:/data
@@ -46,7 +46,7 @@ services:
       - CHAT_MULTI_ATTACHMENTS=/data/attachments
       - SECRETS_FILE=/data/secret.cfg
       - CHAT_MULTI_API_HOST=0.0.0.0
-      - CHAT_MULTI_API_PORT=21000
+      - CHAT_MULTI_API_PORT=21024
       - CHAT_MULTI_LOG_LEVEL=INFO
     healthcheck:
       # healthcheck идёт после миграций: без них бот не найдёт api_outbox.
@@ -54,7 +54,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:21000/v1/health')"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:21024/v1/health')"
       interval: 15s
       timeout: 5s
       retries: 10

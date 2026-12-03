@@ -1,0 +1,18 @@
+docker compose up -d --build    - Обновить докер, без очистки БД
+docker compose down             - Остановить и удалить контейнеры (БД сохраняется в volume)
+docker compose down -v          - Остановить и удалить контейнеры ВМЕСТЕ с БД (volume)
+docker volume rm <имя_volume>
+docker ps                       - Показать запущенные контейнеры
+docker ps -a                    - Показать все контейнеры (включая остановленные)
+docker logs -f <container>      - Смотреть логи контейнера в реальном времени
+docker exec -it <container> sh  - Зайти внутрь контейнера (терминал)
+docker stats                    - Показать потребление CPU/RAM контейнерами в реальном времени
+
+docker stop chat-multi-api      - остановить обработчик API
+docker stop chat-multi          - остановить телеграм бот
+
+
+Это очистит БД
+docker compose stop
+rm -f ./data/full.db ./data/full.db-wal ./data/full.db-shm
+docker compose up -d
