@@ -133,7 +133,6 @@ async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_
                 message_id=update.message.message_id,
                 attachments=attachments,
             )
-            await update.message.reply_text("✅ Ваше сообщение отправлено мастеру.")
             return
 
     open_ticket = ticket_storage.get_open_ticket(user.id)
@@ -167,7 +166,6 @@ async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_
             message_id=update.message.message_id,
             attachments=attachments,
         )
-        await update.message.reply_text("✅ Ваше сообщение отправлено мастеру.")
         return
 
     workshop_id = context.user_data.get("ticket_workshop_id")
@@ -201,14 +199,7 @@ async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_
             message_id=update.message.message_id,
             attachments=attachments,
         )
-
-    if workshop_id is not None:
-        workshop_name = workshop_storage.get_workshop_name(workshop_id) or "выбранный цех"
-        await update.message.reply_text(
-            f"✅ Ваша заявка принята! Мастера цеха «{workshop_name}» скоро свяжутся с вами."
-        )
-    else:
-        await update.message.reply_text("✅ Ваша заявка принята! Мастера скоро свяжутся с вами.")
+    # Подтверждение «заявка принята» клиенту не отправляем.
 
 
 async def process_workshop_name_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -300,9 +291,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ticket.status = 'closed'
         ticket_storage.update(ticket)
         record_ticket_closed(ticket.id)
-        await query.edit_message_text(
-            f"✅ Заявка {ticket.id} закрыта. Чтобы начать новую — просто напишите текст заявки."
-        )
+        # Подтверждение клиенту не отправляем: закрытие видно в его заявке.
         return
 
     await query.edit_message_text("❓ Неизвестная кнопка.")

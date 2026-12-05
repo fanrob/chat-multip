@@ -115,7 +115,7 @@ def test_photo_follow_up_is_saved_to_open_ticket(client, headers, monkeypatch):
         555000111, data, caption="Смотрите фото", message_id=777, monkeypatch=monkeypatch
     )
 
-    assert message.replies == ["✅ Ваше сообщение отправлено мастеру."]
+    assert message.replies == [], "служебных подтверждений клиенту не шлём"
     assert context.bot.requested == ["f1"], "скачиваем самый крупный размер"
 
     history = client.get(f"/v1/tickets/{ticket_id}/messages", headers=headers).json()
@@ -145,11 +145,9 @@ def test_first_photo_creates_ticket_with_attachment(client, headers, monkeypatch
     from storage import ticket_storage
 
     data = b"\xff\xd8\xff\xe0fake"
-    message, _ = _run_photo(
+    _, _ = _run_photo(
         555000222, data, caption="Вот фото", message_id=779, monkeypatch=monkeypatch
     )
-
-    assert message.replies, "клиент должен получить подтверждение заявки"
 
     ticket = ticket_storage.get_open_ticket(555000222)
     assert ticket is not None

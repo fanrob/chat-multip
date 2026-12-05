@@ -33,18 +33,10 @@ FEED_STATUS = (STATUS_NEW,)
 #: Статусы заявок, к которым мастер имеет отношение.
 ACTIVE_STATUSES = (STATUS_NEW, STATUS_IN_PROGRESS)
 
-#: Суффикс канала доставки системных уведомлений клиенту (принятие, закрытие,
-#: переоткрытие). Уведомления идут отдельным каналом, чтобы не смешиваться с
-#: FIFO-очередью ответов мастера и не подпадать под её паузу между сообщениями.
+#: Суффикс канала доставки системных уведомлений (сейчас используется только
+#: админскими уведомлениями, см. `api.auth.ADMIN_NOTIFY_CHANNEL`): уведомления
+#: идут отдельным каналом, чтобы не смешиваться с FIFO-очередью ответов мастера.
 NOTIFY_CHANNEL_SUFFIX = "_notify"
-
-#: Каналы, в которые доставляются системные уведомления клиенту. У каждого из
-#: них есть свой консьюмер (telegram-бот, mail_bot), и клиент их ждёт.
-#: Остальные каналы (viber и любые внешние через API интеграции) обслуживаются
-#: приложением на той стороне, которому по договорённости нужны только
-#: сообщения «мастер ↔ клиент»: уведомления о принятии, закрытии и прочие
-#: сервисные туда не ставим в очередь вообще.
-NOTIFIABLE_CHANNELS = ("telegram", "email")
 
 
 def _now() -> str:
@@ -887,57 +879,6 @@ def append_incoming_message(
         return _work(own)
 
 
-def notify_client(
-    connection: sqlite3.Connection,
-    ticket_id: str,
-    text: str,
-) -> None:
-    """Ставит клиенту системное уведомление (принятие, закрытие, переоткрытие).
-
-    Это не сообщение переписки: в `messages` оно не пишется, `seq` не занимает и
-    события мастеру не шлёт. Иначе смена статуса добавляла бы в диалог лишнюю
-    реплику и сдвигала нумерацию, а мастер и так узнаёт о ней из ticket.*.
-
-    Доставка идёт тем же механизмом `api_outbox`, но по отдельному каналу
-    (`telegram_notify` / `email_notify`): уведомление не должно вклиниваться в
-    FIFO-очередь ответов мастера. Payload помечен `system: True`, поэтому
-    консьюмер канала отправит текст как есть, без префикса «Ответ от {ФИО}».
-
-    Вызывается внутри уже открытой транзакции действия: смена статуса и
-    постановка уведомления коммитятся вместе, фантомного уведомления без
-    статуса не будет.
-    """
-    channel = ticket_channel(connection, ticket_id)
-    if channel not in NOTIFIABLE_CHANNELS:
-        # Внешнее приложение (вайбер-бот) получает только переписку:
-        # сервисные сообщения ему не нужны, а консьюмера у канала нет.
-        logger.debug("Уведомление для %s пропущено: канал %s не уведомляется", ticket_id, channel)
-        return
-    connection.execute(
-        """
-        INSERT INTO api_outbox (ticket_id, message_id, channel, payload, status, created_at)
-        VALUES (?, '', ?, ?, 'pending', ?)
-        """,
-        (
-            ticket_id,
-            channel + NOTIFY_CHANNEL_SUFFIX,
-            json.dumps(
-                {"ticket_id": ticket_id, "text": text, "system": True},
-                ensure_ascii=False,
-            ),
-            _now(),
-        ),
-    )
-
-
-def _closed_text(master_name: str, reason: Optional[str]) -> str:
-    """Текст уведомления клиенту о закрытии заявки (с причиной, если задана)."""
-    text = f"🔒 Ваша заявка закрыта мастером {master_name}."
-    if reason:
-        text += f"\nПричина: {reason}"
-    return text
-
-
 def new_ticket_created(ticket_id: str) -> int:
     """Оповещает мастеров о заявке, созданной в мессенджере.
 
@@ -1314,12 +1255,6 @@ def accept_ticket(
             ticket_id,
         )
 
-        notify_client(
-            connection,
-            ticket_id,
-            f"✅ Вашу заявку принял мастер {master.full_name}.",
-        )
-
     return ticket
 
 
@@ -1403,8 +1338,6 @@ def close_ticket(
             },
             ticket_id,
         )
-
-        notify_client(connection, ticket_id, _closed_text(master.full_name, reason))
     return ticket
 
 
@@ -1461,12 +1394,6 @@ def reopen_ticket(
                 "ticket": ticket,
             },
             ticket_id,
-        )
-
-        notify_client(
-            connection,
-            ticket_id,
-            f"🔄 Ваша заявка переоткрыта мастером {master.full_name}.",
         )
     return ticket
 

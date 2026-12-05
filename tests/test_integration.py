@@ -414,8 +414,8 @@ def test_no_service_notifications_for_integration_channel(client, headers, itoke
     assert rows == [], f"Сервисные сообщения попали в очередь: {[dict(r) for r in rows]}"
 
 
-def test_telegram_tickets_still_get_notifications(client, headers, itoken):
-    """Регрессия: уведомления клиенту телеграм-заявки никуда не делись."""
+def test_telegram_tickets_get_no_service_notifications(client, headers, itoken):
+    """Регрессия: уведомления клиенту телеграм-заявки больше не ставятся."""
     from datetime import datetime
 
     from api.db import reading, transaction
@@ -440,7 +440,7 @@ def test_telegram_tickets_still_get_notifications(client, headers, itoken):
                 "SELECT channel FROM api_outbox WHERE ticket_id = ?", (ticket_id,)
             )
         ]
-    assert "telegram_notify" in channels
+    assert channels == [], f"Сервисные сообщения попали в очередь: {channels}"
 
 
 # ==================== Вложения ====================
