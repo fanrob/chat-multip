@@ -396,7 +396,7 @@ X-Client-Version: 0.1.0
   "source": "master", "created_at": "2026-10-01T12:11:00Z" }
 ```
 
-Ограничения: до 20 МБ на файл, белый список mime-типов (jpg/png/webp/pdf/txt/doc/xls/zip).
+Ограничения: до 20 МБ на файл, белый список mime-типов (jpg/png/webp/gif/pdf/txt/doc/xls/zip/mp4/mp3/ogg/m4a).
 
 Вложения от клиента: бот по `file_id` скачивает файл из Telegram и кладёт в то же хранилище;
 мастер забирает его через `GET /v1/attachments/{id}` (доступ проверяется по участию в заявке).

@@ -36,6 +36,11 @@ _EXT_BY_MIME = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
     "image/webp": ".webp",
+    "image/gif": ".gif",
+    "video/mp4": ".mp4",
+    "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
     "application/pdf": ".pdf",
     "text/plain": ".txt",
     "application/msword": ".doc",
@@ -190,6 +195,7 @@ def save_client_file(
     mime: str,
     *,
     channel: str = "telegram",
+    created_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Сохраняет файл, присланный клиентом (фото из мессенджера).
 
@@ -197,6 +203,9 @@ def save_client_file(
     пишется на диск, в `api_attachments` кладётся строка с `source='client'`.
     К заявке и сообщению вложение привязывает `store.append_incoming_message`
     в момент записи сообщения клиента — до этого оно никому не видно.
+
+    `created_at` — время файла из мессенджера (API интеграции): по умолчанию
+    берётся текущее время сервера.
 
     `master_uid` здесь NULL: файл клиента не принадлежит ни одному мастеру,
     доступ к нему определяется участием в заявке (см. can_access).
@@ -211,7 +220,7 @@ def save_client_file(
     with open(path, "wb") as target:
         target.write(data)
 
-    now = datetime.now().isoformat()
+    now = created_at or datetime.now().isoformat()
     stored_name = os.path.basename(filename)[:255]
     try:
         with transaction() as connection:

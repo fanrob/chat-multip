@@ -23,10 +23,17 @@ WORKSHOP_PREFIX = "w_"
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
 #: Разрешённые mime-типы вложений.
+#: GIF/видео/аудио добавлены под обмен файлами через API интеграции (Viber):
+#: клиент присылает фото, видео и голосовые, мастер — документы и картинки.
 ALLOWED_MIME_TYPES = {
     "image/jpeg",
     "image/png",
     "image/webp",
+    "image/gif",
+    "video/mp4",
+    "audio/mpeg",
+    "audio/ogg",
+    "audio/mp4",
     "application/pdf",
     "text/plain",
     "application/msword",
@@ -345,6 +352,14 @@ class IntegrationMessageCreate(ApiModel):
         max_length=200,
         description="Ключ идемпотентности от внешнего приложения",
     )
+    sent_at: Optional[str] = Field(
+        default=None,
+        max_length=40,
+        description=(
+            "Время сообщения в мессенджере: ISO 8601 или unix-секунды. "
+            "По умолчанию — время сервера"
+        ),
+    )
 
     @field_validator("peer", "channel")
     @classmethod
@@ -412,13 +427,31 @@ class IntegrationMessageResponse(ApiModel):
     message: Optional[Message] = None
 
 
+class IntegrationFileResponse(ApiModel):
+    """POST /v1/integration/attachments — файл, присланный клиентом.
+
+    Файл приходит вместе со своим сообщением: `message` — запись в истории
+    заявки (с текстом-подписью, если она была), `attachment_id` — id файла
+    в этой записи.
+    """
+
+    created: bool = Field(description="Была ли создана заявка этим запросом")
+    duplicate: bool = Field(default=False, description="Повтор уже обработанного файла")
+    ticket: IntegrationTicket
+    message: Optional[Message] = None
+    attachment_id: str = Field(default="", description="id сохранённого файла")
+
+
 class IntegrationTicketResponse(ApiModel):
     created: bool
     ticket: IntegrationTicket
 
 
 class OutgoingAttachment(ApiModel):
+    """Файл ответа мастера: что скачать и как его показать клиенту."""
+
     attachment_id: str
+    kind: str = Field(default="file", description="photo — картинка, file — всё остальное")
     filename: str = ""
     mime_type: str = ""
     size: int = 0
