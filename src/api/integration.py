@@ -4,6 +4,7 @@
 забирает ответы мастеров, само не разбираясь ни в заявках, ни в статусах:
 
     POST /messages                  реплика клиента (заявка — автоматически)
+    POST /attachments               файл от клиента (заявка — автоматически)
     POST /tickets                   явное создание заявки, если оно нужно
     GET  /outbox                    long-poll: ответы мастера клиенту
     POST /outbox/{id}/sent|failed   подтверждение (или сбой) отправки
@@ -19,6 +20,11 @@
 наоборот персональна по master_uid и дублирует одно сообщение по числу
 получателей — внешнему приложению она не годится.
 
+Время сообщений: входящее (клиент → мастер) задаёт внешнее приложение через
+`sent_at` — так история показывает время отправки в мессенджере, а не время
+пересылки (см. parse_sent_at). Исходящее (мастер → клиент) — время сервера
+в момент ответа мастера; порядок FIFO очереди и так гарантирует очерёдность.
+
 Авторизация — общий токен из settings (ключ `integration_token`) в заголовке
 `X-Integration-Token`. Токен не задан — доступ открыт: это режим локальной
 сети, как пустой api_instance_allowlist у приложения мастера.
@@ -26,18 +32,21 @@
 
 import hmac
 import logging
+import re
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from api import attachments as attachments_service
 from api import errors, store
 from api.db import reading
 from api.schemas import (
+    MAX_ATTACHMENT_BYTES,
+    IntegrationFileResponse,
     IntegrationMessageCreate,
     IntegrationMessageResponse,
     IntegrationTicketCreate,
@@ -84,6 +93,58 @@ POLL_INTERVAL_SECONDS = 1.0
 #: Максимум сообщений за один запрос. Больше одного брать стоит, только если
 #: приложение само темпирует отправку: очереди важен порядок, а не скорость.
 MAX_CLAIM = 10
+
+
+# ==================== Время сообщений ====================
+
+
+def parse_sent_at(value: Optional[str]) -> Optional[str]:
+    """Нормализует время сообщения из внешнего приложения к формату БД.
+
+    Принимает ISO 8601 («2026-12-07T12:34:56», с долями секунды и с поясом,
+    вплоть до «Z») либо unix-время: 10 цифр — секунды, 13 — миллисекунды.
+
+    Возвращает локальное наивное время с точностью до секунды — ровно в том
+    виде, в каком его пишет `datetime.now().isoformat()`, — чтобы время
+    сообщения сравнивалось со всеми остальными строками БД как строки одного
+    формата (порядок в истории всё равно задаёт seq, здесь важна именно
+    читаемость и отсутствие сюрпризов при сортировке).
+
+    Пустое значение — None (время сервера); нераспознанное — 422, молча
+    подменять время нельзя: очередь сообщений как раз на нём и держится.
+    """
+    if value is None:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+
+    moment: Optional[datetime] = None
+    if raw.isdigit() and len(raw) in (10, 13):
+        # Unix-время: секунды (10 цифр) или миллисекунды (13). Без tz намеренно:
+        # нужно наивное локальное время — как у datetime.now() во всей БД.
+        moment = datetime.fromtimestamp(  # noqa: DTZ006
+            int(raw) / (1000 if len(raw) == 13 else 1)
+        )
+    else:
+        try:
+            moment = datetime.fromisoformat(raw)
+        except ValueError:
+            moment = None
+
+    if moment is None:
+        raise errors.validation_error(
+            "sent_at — время сообщения: ISO 8601 (2026-12-07T12:34:56) "
+            "или unix-время в секундах",
+            field="sent_at",
+            sent_at=value,
+        )
+
+    if moment.tzinfo is not None:
+        # Чужой пояс приводим к локальному: остальные времена в БД — наивные
+        # локальные (datetime.now()), сравнивать их с учётом пояса нельзя.
+        moment = moment.astimezone().replace(tzinfo=None)
+    return moment.isoformat(timespec="seconds")
 
 
 # ==================== Авторизация ====================
@@ -152,8 +213,135 @@ def receive_message(payload: IntegrationMessageCreate, _: None = RequireIntegrat
         msg_id=payload.msg_id,
         subject=payload.subject,
         client_name=payload.client_name,
+        sent_at=parse_sent_at(payload.sent_at),
     )
     return IntegrationMessageResponse(**data)
+
+
+def _duplicate_file_response(message: Dict[str, Any]) -> IntegrationFileResponse:
+    """Ответ на повторную загрузку того же файла: ничего не изменилось."""
+    with reading() as connection:
+        ticket = store.external_ticket(connection, message["ticket_id"])
+    attachments = message.get("attachments") or []
+    return IntegrationFileResponse(
+        created=False,
+        duplicate=True,
+        ticket=ticket,
+        message=message,
+        attachment_id=attachments[0]["attachment_id"] if attachments else "",
+    )
+
+
+@router.post(
+    "/attachments",
+    response_model=IntegrationFileResponse,
+    status_code=200,
+    tags=["integration"],
+)
+def receive_client_file(
+    file: UploadFile = File(description="Файл из мессенджера: фото, видео, документ"),
+    peer: str = Form(description="Чат, из которого пришёл файл (viber_id и т.п.)"),
+    channel: str = Form(default=DEFAULT_CHANNEL, max_length=32),
+    sent_at: Optional[str] = Form(
+        default=None,
+        max_length=40,
+        description="Время сообщения: ISO 8601 или unix-секунды",
+    ),
+    file_id: Optional[str] = Form(
+        default=None,
+        max_length=200,
+        description="Ключ идемпотентности: уникален на файл, повтор не создаст дубль",
+    ),
+    sender_name: str = Form(default="", max_length=200),
+    client_name: str = Form(default="", max_length=200),
+    text: str = Form(default="", max_length=4000, description="Подпись к файлу"),
+    _: None = RequireIntegration,
+) -> Any:
+    """Файл, присланный клиентом, — фото из Viber и любые другие вложения.
+
+    Файл сразу становится сообщением в истории заявки: заявка заводится
+    автоматически, как и для текстовой реплики. Время — `sent_at` из
+    мессенджера, поэтому история показывает, когда клиент на самом деле
+    прислал файл, а не когда бот успел его переслать.
+
+    Несколько файлов одного сообщения — несколькими последовательными
+    запросами: у всех будет одно и то же `sent_at`, порядок в истории
+    определится порядком запросов (seq). Подпись (`text`) можно дать
+    каждому файлу или первой загрузке — как удобнее приложению.
+
+    Идемпотентность — по `file_id` (уникален на файл, например
+    «id-сообщения-0»): ретрай после потери ответа не создаст второго
+    сообщения. Без `file_id` каждый запрос создаёт новое сообщение.
+    """
+    peer = peer.strip()
+    if not peer:
+        raise errors.validation_error("Нужен адресат (peer)", field="peer")
+    if not re.fullmatch(CHANNEL_PATTERN, channel):
+        raise errors.validation_error(
+            "Канал — строчные латинские, цифры, '-' и '_'",
+            field="channel",
+            channel=channel,
+        )
+    if not (file.filename or "").strip():
+        raise errors.validation_error("Файл не выбран", field="file")
+
+    message_time = parse_sent_at(sent_at)
+    file_key = (file_id or "").strip()
+    client_msg_id = f"{channel}:{peer}:{file_key}" if file_key else None
+
+    # Повтор после потери ответа: файл уже записан, второй раз сохранять не
+    # нужно — иначе в заявке оказалось бы два одинаковых сообщения.
+    if client_msg_id:
+        existing = store.get_source_message(client_msg_id)
+        if existing is not None:
+            return _duplicate_file_response(existing)
+
+    # Читаем с ограничением: больше предела — сразу 413, без записи мусора
+    # на диск и без буфера неограниченного размера в памяти.
+    data = file.file.read(MAX_ATTACHMENT_BYTES + 1)
+    meta = attachments_service.save_client_file(
+        data,
+        file.filename or "file",
+        file.content_type or "application/octet-stream",
+        channel=channel,
+        created_at=message_time,
+    )
+
+    try:
+        result = store.receive_external_message(
+            channel,
+            peer,
+            text,
+            sender_name,
+            msg_id=file_key or None,
+            # Тема заявки, если это её первое сообщение: подпись к файлу
+            # либо, когда подписи нет, имя файла.
+            subject=meta["filename"][:100] if not text.strip() else "",
+            client_name=client_name,
+            attachment_ids=[meta["attachment_id"]],
+            sent_at=message_time,
+        )
+    except Exception:
+        attachments_service.delete(meta["attachment_id"])
+        raise
+
+    if result["duplicate"]:
+        # Гонка: параллельный запрос с тем же file_id записался первым.
+        attachments_service.delete(meta["attachment_id"])
+        return _duplicate_file_response(result["message"])
+
+    if result["message"] is None:
+        # Заявка закрыта, пока файл сохранялся: сообщение не записано,
+        # файл никому не виден — убираем, чтобы не копить мусор.
+        attachments_service.delete(meta["attachment_id"])
+
+    return IntegrationFileResponse(
+        created=result["created"],
+        duplicate=False,
+        ticket=result["ticket"],
+        message=result["message"],
+        attachment_id=meta["attachment_id"] if result["message"] else "",
+    )
 
 
 @router.post(
@@ -196,19 +384,38 @@ def _hhmm(iso: Optional[str]) -> str:
 
 def _display_text(payload: Dict[str, Any], created_at: str) -> str:
     """Текст для клиента в формате, который клиенты уже знают:
-    «Ответ от {ФИО}, {время}: {текст}» (как в telegram_bot.outbox)."""
+    «Ответ от {ФИО}, {время}: {текст}» (как в telegram_bot.outbox).
+
+    Сообщение только с файлом (текста нет) — без хвостовых пустых строк:
+    подпись к фото «Ответ от Фёдор, 12:33:» выглядит нормально, а
+    «…12:33:\\n\\n» — нет.
+    """
     text = payload.get("text") or ""
     author = payload.get("author") or "Мастер"
-    return f"Ответ от {author}, {_hhmm(created_at)}:\n\n{text}"
+    header = f"Ответ от {author}, {_hhmm(created_at)}:"
+    return f"{header}\n\n{text}" if text else header
 
 
 def _attachments(payload: Dict[str, Any]) -> List[OutgoingAttachment]:
+    """Вложения из payload очереди, с метаданными для скачивания.
+
+    Файл, удалиённый, пока сообщение стояло в очереди, пропускается:
+    отдавать id, который всегда отвечает 404, — верный путь в повторные
+    неудачи доставки до исчерпания попыток.
+    """
     result: List[OutgoingAttachment] = []
     for attachment_id in payload.get("attachments") or []:
-        meta = attachments_service.get_meta(attachment_id) or {}
+        meta = attachments_service.get_meta(attachment_id)
+        if meta is None:
+            logger.warning(
+                "Вложение %s из очереди (%s) не найдено — пропускаем",
+                attachment_id, payload.get("message_id"),
+            )
+            continue
         result.append(
             OutgoingAttachment(
                 attachment_id=attachment_id,
+                kind=meta.get("kind") or "file",
                 filename=meta.get("filename") or "",
                 mime_type=meta.get("mime_type") or "",
                 size=meta.get("size") or 0,

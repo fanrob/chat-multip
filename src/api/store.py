@@ -814,6 +814,7 @@ def append_incoming_message(
     client_msg_id: Optional[str] = None,
     attachment_ids: Sequence[str] = (),
     connection: Optional[sqlite3.Connection] = None,
+    created_at: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Дописывает в заявку сообщение, пришедшее из мессенджера.
 
@@ -825,6 +826,12 @@ def append_incoming_message(
     при перезапуске или повторной доставке апдейта дубль в истории клиента
     не появится. Если заявки нет или она закрыта, возвращается None — мост не
     должен ронять обработчик апдейта.
+
+    `created_at` — время сообщения из мессенджера (API интеграции): так
+    история показывает время отправки клиентом, а не время, когда бот успел
+    переслать. Без него берётся текущее время сервера. Обновление заявки
+    (`updated_at`) всегда по времени сервера: старое сообщение, пришедшее с
+    опозданием, не должно уводить заявку в конец списка.
     """
     if client_msg_id:
         existing = get_source_message(client_msg_id)
@@ -836,7 +843,7 @@ def append_incoming_message(
         if not ticket or ticket["status"] == STATUS_CLOSED:
             return None
 
-        now = _now()
+        now = created_at or _now()
         message_id = new_message_id()
         seq = _next_seq(conn, ticket_id)
 
@@ -849,7 +856,7 @@ def append_incoming_message(
             """,
             (message_id, ticket_id, seq, sender_name, text, channel, client_msg_id, now),
         )
-        conn.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket_id))
+        conn.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (_now(), ticket_id))
 
         # Привязываем присланные клиентом вложения к заявке и сообщению.
         # Только ещё не привязанные (message_id IS NULL) — файл мастера,
@@ -1071,6 +1078,8 @@ def receive_external_message(
     msg_id: Optional[str] = None,
     subject: str = "",
     client_name: str = "",
+    attachment_ids: Sequence[str] = (),
+    sent_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Сообщение из внешнего мессенджера: заявка заводится автоматически.
 
@@ -1081,6 +1090,11 @@ def receive_external_message(
     Идемпотентно по (channel, peer, msg_id): повторная доставка того же
     сообщения (ретрай бота, перезапуск) не создаёт ни дубля заявки, ни дубля
     в истории. `created` — была ли создана заявка именно этим вызовом.
+
+    `attachment_ids` — уже сохранённые файлы клиента (см.
+    attachments.save_client_file): они привязываются к сообщению в той же
+    транзакции. `sent_at` — нормализованное время сообщения из мессенджера
+    (None — время сервера), см. append_incoming_message.
     """
     client_msg_id = f"{channel}:{peer}:{msg_id}" if msg_id else None
 
@@ -1108,6 +1122,8 @@ def receive_external_message(
             sender_name or name or peer,
             channel=channel,
             client_msg_id=client_msg_id,
+            attachment_ids=attachment_ids,
+            created_at=sent_at,
             connection=connection,
         )
         if message is None:

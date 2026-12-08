@@ -163,8 +163,10 @@ def cursor_expired(min_available_cursor: int) -> ApiError:
 
 
 def payload_too_large(size: int, limit: int) -> ApiError:
+    # 413: в новых Starlette константа переименована в HTTP_413_CONTENT_TOO_LARGE,
+    # старое имя deprecated — пишем число, чтобы не зависеть от версии.
     return ApiError(
-        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        413,
         "payload_too_large",
         f"Файл больше {limit // (1024 * 1024)} МБ",
         {"size": size, "limit": limit},
