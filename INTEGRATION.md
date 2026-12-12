@@ -199,9 +199,9 @@ curl -X POST "$BASE/v1/integration/attachments" \
 `viber-42-1`): повтор того же `file_id` вернёт `duplicate=true` и ничего не
 изменит. Без `file_id` каждый запрос создаёт новое сообщение.
 
-**Типы файлов**: те же, что во всём API, — jpg/png/webp/gif, mp4, mp3/ogg/
-m4a, pdf, txt, doc/xls (+docx/xlsx), zip. Чужой тип — `415
-unsupported_mime_type`, больше 20 МБ — `413 payload_too_large`.
+**Типы файлов**: любые — jpg/png, pdf, doc/xls, zip, mp4, mp3, архивы,
+исполняемые и всё остальное. Проверяется только размер: больше 20 МБ —
+`413 payload_too_large`.
 
 Если `text` пуст, тема новой заявки (когда файл — её первое сообщение)
 становится именем файла.
@@ -391,7 +391,6 @@ while True:
 | `outbox_not_found` | 404 | строки очереди нет либо она другого канала |
 | `attachment_not_found` | 404 | вложения нет или оно из чужого канала |
 | `payload_too_large` | 413 | файл больше 20 МБ |
-| `unsupported_mime_type` | 415 | тип файла вне белого списка |
 
 Конверт ошибок — как во всём API:
 

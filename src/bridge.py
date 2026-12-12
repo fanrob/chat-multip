@@ -111,16 +111,26 @@ def record_client_message(
             return existing
 
     saved: list[str] = []
-    try:
-        for attachment in attachments:
+    for attachment in attachments:
+        try:
             meta = attachments_service.save_client_file(
                 attachment["data"],
                 attachment.get("filename") or "file",
                 attachment.get("mime") or "application/octet-stream",
                 channel="telegram",
             )
-            saved.append(meta["attachment_id"])
+        except Exception:
+            # Один файл (слишком большой, не записался) не должен терять
+            # текст сообщения: вложение пропускаем, реплику записываем.
+            logger.exception(
+                "Не удалось сохранить вложение %s из сообщения %s",
+                attachment.get("filename"),
+                client_msg_id,
+            )
+            continue
+        saved.append(meta["attachment_id"])
 
+    try:
         message = store.append_incoming_message(
             ticket_id,
             text,

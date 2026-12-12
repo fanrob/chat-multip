@@ -680,16 +680,19 @@ def test_invalid_sent_at_on_file_is_rejected(client, itoken):
     assert response.json()["error"]["code"] == "validation_error"
 
 
-def test_unsupported_file_type_is_415(client, itoken):
+def test_any_file_type_is_accepted(client, itoken):
+    """Белого списка mime-типов нет: клиент может прислать любой файл."""
     response = upload_file(
         client, TOKEN, filename="setup.exe", mime="application/x-msdownload", content=b"MZ"
     )
-    assert response.status_code == 415
-    assert response.json()["error"]["code"] == "unsupported_mime_type"
+    assert response.status_code == 200, response.text
+    attachment = response.json()["message"]["attachments"][0]
+    assert attachment["filename"] == "setup.exe"
+    assert attachment["kind"] == "file"
 
 
 def test_video_and_audio_from_client_are_allowed(client, itoken):
-    """Белый список расширен под обмен файлами: mp4 и аудио проходят."""
+    """Видео и аудио проходят и попадают в историю как обычные файлы."""
     video = upload_file(
         client, TOKEN, filename="clip.mp4", mime="video/mp4", content=b"\x00\x00fake"
     )

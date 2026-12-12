@@ -306,6 +306,33 @@ def test_document_attachment_is_sent_as_file(client, headers):
     assert bot.calls[1][3] == b"%PDF-1.4"
 
 
+def test_image_rejected_by_telegram_falls_back_to_document(client, headers):
+    """Telegram не принял формат фото (tiff, heic) — файл уходит документом."""
+    from telegram.error import BadRequest
+
+    ticket_id = seed_ticket(client, headers)
+    attachment_id = client.post(
+        "/v1/attachments",
+        files={"file": ("scan.tiff", b"II*\x00tiff", "image/tiff")},
+        data={"ticket_id": ticket_id},
+        headers=headers,
+    ).json()["attachment"]["attachment_id"]
+
+    queue_message(headers, ticket_id, "Скан", attachments=[attachment_id])
+
+    class PickyBot(FakeBot):
+        async def send_photo(self, chat_id, photo, **kwargs):
+            raise BadRequest("Wrong file identifier/HTTP URL specified")
+
+    bot = PickyBot()
+    asyncio.run(process_one(CHANNEL_TELEGRAM, telegram_out(bot)))
+
+    kinds = [call[0] for call in bot.calls]
+    assert kinds == ["message", "document"], "вложение не должно потеряться"
+    assert bot.calls[1][2] == "scan.tiff"
+    assert bot.calls[1][3] == b"II*\x00tiff"
+
+
 def test_missing_ticket_fails_message_permanently(client, headers):
     """Заявку удалили, пока сообщение ждало в очереди."""
     ticket_id = seed_ticket(client, headers)

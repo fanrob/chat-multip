@@ -22,28 +22,6 @@ WORKSHOP_PREFIX = "w_"
 #: Ограничение на размер одного вложения, байт.
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
-#: Разрешённые mime-типы вложений.
-#: GIF/видео/аудио добавлены под обмен файлами через API интеграции (Viber):
-#: клиент присылает фото, видео и голосовые, мастер — документы и картинки.
-ALLOWED_MIME_TYPES = {
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "image/gif",
-    "video/mp4",
-    "audio/mpeg",
-    "audio/ogg",
-    "audio/mp4",
-    "application/pdf",
-    "text/plain",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/zip",
-    "application/x-zip-compressed",
-}
-
 
 # ==================== Общие ====================
 

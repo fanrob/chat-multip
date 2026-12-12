@@ -173,15 +173,6 @@ def payload_too_large(size: int, limit: int) -> ApiError:
     )
 
 
-def unsupported_mime_type(mime: str) -> ApiError:
-    return ApiError(
-        status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-        "unsupported_mime_type",
-        f"Тип файла не поддерживается: {mime}",
-        {"mime_type": mime},
-    )
-
-
 def attachment_missing(message_id: str, attachment_id: str) -> ApiError:
     return ApiError(
         HTTP_422_UNPROCESSABLE,

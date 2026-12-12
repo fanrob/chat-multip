@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import TelegramError
 
 from api import attachments as attachments_service
 from outbox_queue import OutboxItem, is_admin_message
@@ -54,12 +55,24 @@ async def _send_telegram(bot, chat_id: int, text: str, attachments: List[str]) -
 
 
 async def _deliver_file(bot, chat_id: int, resolved: Dict[str, Any], reply_to: int) -> None:
+    """Отправляет файл клиенту: картинку — фото, остальное — документом.
+
+    Telegram принимает не все расширения в send_photo (tiff, bmp, heic и
+    подобные), поэтому при отказе файл уходит документом: клиент получит
+    его целиком, а не потеряет вложение.
+    """
     mime = resolved["mime_type"]
     path = resolved["path"]
     if mime.startswith("image/"):
-        with open(path, "rb") as handle:
-            await bot.send_photo(chat_id=chat_id, photo=handle, reply_to_message_id=reply_to)
-        return
+        try:
+            with open(path, "rb") as handle:
+                await bot.send_photo(chat_id=chat_id, photo=handle, reply_to_message_id=reply_to)
+            return
+        except TelegramError:
+            logger.warning(
+                "Telegram не принял фото %s как send_photo, отдаём документом",
+                resolved["filename"],
+            )
     with open(path, "rb") as handle:
         await bot.send_document(
             chat_id=chat_id,

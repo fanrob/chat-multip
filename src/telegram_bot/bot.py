@@ -1,4 +1,5 @@
 import logging
+import mimetypes
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, KeyboardButton
 from telegram.ext import ContextTypes
@@ -58,24 +59,78 @@ def _incoming_text(message) -> str:
     return (message.text or message.caption or "").strip()
 
 
+def _file_object(message):
+    """Первый в сообщении объект Telegram, несущий файл.
+
+    Фото обрабатывается отдельно (оно приходит размерами), поэтому здесь —
+    документы, видео, аудио, голосовые, видеокружки и анимации.
+    """
+    for kind in ("document", "video", "audio", "voice", "video_note", "animation"):
+        item = getattr(message, kind, None)
+        if item is not None:
+            return kind, item
+    return None, None
+
+
+#: Расширение по умолчанию, когда Telegram не прислал имя файла и mime
+#: не даёт подходящего (mimetypes для voice даёт .oga, а файл — ogg).
+_KIND_EXT = {"voice": ".ogg", "video_note": ".mp4"}
+
+
+def _filename_for(kind: str, item, mime: str) -> str:
+    name = getattr(item, "file_name", None)
+    if name:
+        return str(name)
+    unique = getattr(item, "file_unique_id", None) or kind
+    ext = _KIND_EXT.get(kind) or mimetypes.guess_extension(mime) or ""
+    return f"{kind}_{unique}{ext}"
+
+
+async def _download_bytes(context: ContextTypes.DEFAULT_TYPE, file_id: str) -> bytes:
+    telegram_file = await context.bot.get_file(file_id)
+    return bytes(await telegram_file.download_as_bytearray())
+
+
 async def _collect_client_attachments(context: ContextTypes.DEFAULT_TYPE, message) -> list:
-    """Скачивает присланные клиентом фото, чтобы сохранить их в заявке.
+    """Скачивает присланные клиентом вложения: фото, документы, видео, аудио.
 
     Telegram присылает фото несколькими размерами — берём последний, самый
-    крупный. Возвращает список словарей для bridge.record_client_message;
-    для сообщений без фото — пустой список.
+    крупный; у остальных типов файл один, имя и mime-тип — из объекта.
+    Возвращает список словарей для bridge.record_client_message;
+    для сообщений без вложений — пустой список.
     """
     photos = getattr(message, "photo", None) or []
-    if not photos:
+    if photos:
+        largest = photos[-1]
+        return [{
+            "filename": f"photo_{largest.file_unique_id}.jpg",
+            "mime": "image/jpeg",
+            "data": await _download_bytes(context, largest.file_id),
+        }]
+
+    kind, item = _file_object(message)
+    if item is None:
         return []
-    largest = photos[-1]
-    telegram_file = await context.bot.get_file(largest.file_id)
-    data = bytes(await telegram_file.download_as_bytearray())
+    mime = (
+        (getattr(item, "mime_type", None) or "application/octet-stream")
+        .split(";")[0]
+        .strip()
+        .lower()
+    )
     return [{
-        "filename": f"photo_{largest.file_unique_id}.jpg",
-        "mime": "image/jpeg",
-        "data": data,
+        "filename": _filename_for(kind, item, mime),
+        "mime": mime,
+        "data": await _download_bytes(context, item.file_id),
     }]
+
+
+def _fallback_ticket_text(attachments: list) -> str:
+    """Тема заявки, когда клиент не написал текст: по типу вложения."""
+    if not attachments:
+        return ""
+    if attachments[0]["mime"].startswith("image/"):
+        return "📷 Фото"
+    return "📎 Файл"
 
 
 async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -183,13 +238,13 @@ async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_
         source='telegram',
         client_id=str(user.id),
         client_name=user.full_name or user.username or str(user.id),
-        text=incoming_text or ("📷 Фото" if attachments else ""),
+        text=incoming_text or _fallback_ticket_text(attachments),
         workshop_id=workshop_id,
     )
     ticket_storage.add(ticket)
     record_ticket_created(ticket.id)
 
-    # Фото в первой заявке крепится к сообщению: только так API его отдаст.
+    # Вложение в первой заявке крепится к сообщению: только так API его отдаст.
     if attachments:
         record_client_message(
             ticket.id,

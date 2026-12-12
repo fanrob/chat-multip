@@ -740,28 +740,34 @@ def test_upload_attachment_returns_contract_shape(client, headers):
     assert attachment["size"] > 0
 
 
-def test_upload_rejects_mime_outside_allowlist(client, headers):
-    """README 6.5: белый список mime-типов. Исполняемый файл не принимаем."""
+def test_upload_accepts_any_mime_type(client, headers):
+    """README 6.5: белого списка mime-типов нет — принимаем любой файл."""
     response = client.post(
         "/v1/attachments",
-        files={"file": ("evil.exe", b"MZ\x90\x00", "application/x-msdownload")},
+        files={"file": ("setup.exe", b"MZ\x90\x00", "application/x-msdownload")},
         headers=headers,
     )
-    assert response.status_code == 415
-    assert response.json()["error"]["code"] == "unsupported_mime_type"
+    assert response.status_code == 201
+    attachment = response.json()["attachment"]
+    assert attachment["kind"] == "file"
+    assert attachment["mime_type"] == "application/x-msdownload"
+
+    stored = client.get(f"/v1/attachments/{attachment['attachment_id']}", headers=headers)
+    assert stored.status_code == 200
+    assert stored.content == b"MZ\x90\x00"
 
 
-def test_upload_rejected_mime_leaves_no_file_on_disk(client, headers, db_path):
-    """Проверка типа должна быть до записи файла, а не после."""
-    import os
-
-    folder = os.path.join(os.path.dirname(db_path), "attachments")
-    client.post(
+def test_upload_without_known_mime_falls_back_to_octet_stream(client, headers):
+    """Неизвестное расширение не мешает загрузке: тип по умолчанию."""
+    response = client.post(
         "/v1/attachments",
-        files={"file": ("evil.exe", b"MZ\x90\x00", "application/x-msdownload")},
+        files={"file": ("мойфайл", b"payload", "application/octet-stream")},
         headers=headers,
     )
-    assert not os.path.isdir(folder) or os.listdir(folder) == []
+    assert response.status_code == 201
+    attachment = response.json()["attachment"]
+    assert attachment["mime_type"] == "application/octet-stream"
+    assert attachment["kind"] == "file"
 
 
 def test_upload_to_missing_ticket_is_404(client, headers):

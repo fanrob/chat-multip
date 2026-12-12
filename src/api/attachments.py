@@ -23,7 +23,7 @@ from api import errors
 from api.auth import Master
 from api.db import reading, transaction
 from api.errors import ApiError
-from api.schemas import ALLOWED_MIME_TYPES, MAX_ATTACHMENT_BYTES
+from api.schemas import MAX_ATTACHMENT_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -85,14 +85,17 @@ def _kind(mime: str) -> str:
 
 
 def _check_mime(mime: str) -> str:
-    """Пропускает только типы из белого списка README (раздел 6.5).
+    """Нормализует mime-тип вложения: белого списка типов нет.
 
-    Проверяем до записи на диск: иначе запрещённый файл уже окажется
-    в хранилище, и придётся его отдельно подчищать.
+    Принимаем любой файл (фото, документ, архив, исполняемый — что угодно),
+    поэтому проверка сводится к приведению к виду `type/subtype`: пустое
+    значение и мусор из заголовка превращаем в `application/octet-stream`,
+    чтобы тип можно было сравнить и хранить в БД.
     """
-    if mime not in ALLOWED_MIME_TYPES:
-        raise errors.unsupported_mime_type(mime)
-    return mime
+    cleaned = (mime or "").split(";")[0].strip().lower()
+    if "/" not in cleaned or cleaned.startswith("/") or cleaned.endswith("/"):
+        return "application/octet-stream"
+    return cleaned
 
 
 def _store_upload(upload: UploadFile, mime: str) -> Tuple[str, str, int]:
@@ -199,8 +202,9 @@ def save_client_file(
 ) -> Dict[str, Any]:
     """Сохраняет файл, присланный клиентом (фото из мессенджера).
 
-    Механика та же, что у `save()`: mime проверяется по белому списку, файл
-    пишется на диск, в `api_attachments` кладётся строка с `source='client'`.
+    Механика та же, что у `save()`: mime-тип нормализуется (белого списка
+    нет — принимаем любой файл), файл пишется на диск, в `api_attachments`
+    кладётся строка с `source='client'`.
     К заявке и сообщению вложение привязывает `store.append_incoming_message`
     в момент записи сообщения клиента — до этого оно никому не видно.
 

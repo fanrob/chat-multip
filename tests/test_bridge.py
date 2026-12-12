@@ -345,6 +345,59 @@ def test_client_photo_of_closed_ticket_is_discarded(client, headers):
     assert attachments_of(ticket_id) == [], "непривязанный файл не должен оставаться"
 
 
+def test_client_document_lands_in_history(client, headers):
+    """Клиент прислал не фото, а документ — файл сохраняется и отдаётся."""
+    ticket_id = seed_ticket(client, headers)
+    store.accept_ticket(_master(headers), ticket_id)
+    data = b"%PDF-1.4fake"
+    document = {"filename": "договор.pdf", "mime": "application/pdf", "data": data}
+
+    message = record_client_message(
+        ticket_id,
+        "Иван П.",
+        "Договор",
+        chat_id=CHAT_ID,
+        message_id=9110,
+        attachments=[document],
+    )
+
+    assert message is not None
+    attachment = message["attachments"][0]
+    assert attachment["kind"] == "file"
+    assert attachment["filename"] == "договор.pdf"
+
+    download = client.get(f"/v1/attachments/{attachment['attachment_id']}", headers=headers)
+    assert download.status_code == 200
+    assert download.content == data
+
+
+def test_unsaved_attachment_does_not_lose_client_text(client, headers, monkeypatch):
+    """Файл не сохранился (например, больше лимита) — реплику не теряем."""
+    from api import attachments as attachments_service
+    from api.errors import ApiError
+
+    ticket_id = seed_ticket(client, headers)
+    store.accept_ticket(_master(headers), ticket_id)
+
+    def reject(*_args, **_kwargs):
+        raise ApiError(413, "payload_too_large", "Файл больше 20 МБ")
+
+    monkeypatch.setattr(attachments_service, "save_client_file", reject)
+
+    message = record_client_message(
+        ticket_id,
+        "Иван П.",
+        "Вот файл",
+        chat_id=CHAT_ID,
+        message_id=9111,
+        attachments=[_photo()],
+    )
+
+    assert message is not None
+    assert message["text"] == "Вот файл"
+    assert message["attachments"] == []
+
+
 # ==================== Письмо клиента ====================
 
 
